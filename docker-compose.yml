@@ -1,0 +1,113 @@
+# docker-compose.yml
+services:
+  api:
+    build: .
+    container_name: teamflow-api-prod
+    image: teamflow-api:latest
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=postgresql://${DB_USER:-admin}:${DB_PASSWORD}@db:5432/${DB_NAME:-teamflow}
+      - REDIS_URL=redis://cache:6379
+      - JWT_PRIVATE_KEY=${JWT_PRIVATE_KEY}
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "require('http').get('http://localhost:3000/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})",
+        ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    networks:
+      - teamflow-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  db:
+    image: postgres:15-alpine
+    container_name: teamflow-db-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-teamflow}
+      POSTGRES_USER: ${DB_USER:-admin}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${DB_USER:-admin} -d ${DB_NAME:-teamflow}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - teamflow-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  cache:
+    image: redis:7-alpine
+    container_name: teamflow-cache-prod
+    restart: unless-stopped
+    command: redis-server --appendonly yes ${REDIS_PASSWORD:+--requirepass $REDIS_PASSWORD}
+    volumes:
+      - redis_prod_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - teamflow-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  migrate:
+    image: postgres:15-alpine
+    container_name: teamflow-migrate-prod
+    environment:
+      PGPASSWORD: ${DB_PASSWORD}
+    volumes:
+      - ./scripts/migrations:/migrations
+    command: >
+      sh -c "
+        until pg_isready -h db -U ${DB_USER:-admin} -d ${DB_NAME:-teamflow}; do
+          echo 'Waiting for database...';
+          sleep 2;
+        done;
+        for file in /migrations/*.sql; do
+          echo 'Running migration:' $file;
+          psql -h db -U ${DB_USER:-admin} -d ${DB_NAME:-teamflow} -f $file;
+        done;
+        echo 'Migrations completed successfully!'
+      "
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - teamflow-network
+    profiles:
+      - migrate
+
+networks:
+  teamflow-network:
+    driver: bridge
+
+volumes:
+  postgres_prod_data:
+  redis_prod_data:
